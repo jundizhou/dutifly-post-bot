@@ -362,6 +362,62 @@ def _thread_key(url):
     raise ValueError("a supported platform thread URL is required")
 
 
+# Kept out of robot_ids(): external reports have no scheduler, claims or drafts.
+REPORTS_ID = "reports"
+
+
+def _report_source(url):
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or parsed.username is not None or parsed.fragment
+            or re.search(r"[\s\\]", url)):
+        raise ValueError("provide a public HTTPS post permalink")
+    platform = _platform(url)
+    tracking = {"share_id", "ref", "ref_source", "s", "t", "trk", "rcm", "originalSubdomain"}
+    for key, _ in parse_qsl(parsed.query, keep_blank_values=True):
+        if key not in tracking and not key.startswith("utm_"):
+            raise ValueError("provide a post permalink without comment or search parameters")
+    if platform == "reddit":
+        match = re.fullmatch(r"/(r/[A-Za-z0-9_]{2,30})/comments/[A-Za-z0-9]+(?:/[^/]+)?/?", parsed.path)
+        if not match:
+            raise ValueError("provide a Reddit post permalink, not a comment or share link")
+        community = _community(match[1])
+    else:
+        community = "https://x.com/" if platform == "x" else "https://www.linkedin.com/"
+    url = _url(parsed._replace(query="").geturl(), community, False, post=True, platform=platform)
+    thread = _thread_key(url)
+    if platform == "x":
+        community = url.rsplit("/status/", 1)[0]
+    else:
+        url = thread  # Drop user-supplied slugs. The canonical link uses the post ID.
+    return platform, community, url, thread
+
+
+def report_post(store, body):
+    _object(body, {"url", "title", "platform", "author", "text"}, "post report")
+    record = {}
+    for key, maximum in (("url", 3000), ("title", 1000), ("author", 100), ("text", 40000)):
+        value = _text(body.get(key, ""), key, maximum, empty=key in {"author", "text"})
+        if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", value):
+            raise ValueError(f"invalid characters in {key}")
+        record[key] = value
+    platform, community, url, thread = _report_source(record["url"])
+    if body.get("platform", platform) != platform:
+        raise ValueError("platform must match the post URL")
+    post_id = hashlib.sha256(thread.encode()).hexdigest()[:24]
+    stamp = now()
+    record.update(id=post_id, url=url, platform=platform, community=community, captured_at=stamp,
+                  robot_id=REPORTS_ID, acquisition="external_report", synthetic=False,
+                  full_post_read=False, comments_read=False)
+    with store.transaction():
+        # The existing insert trigger queues a DingTalk alert only for new threads
+        # across all robots. Retries preserve the first report and its timestamp.
+        inserted = store.db.execute(
+            """INSERT INTO collection_robot_posts(url, community, record_json, captured_at, robot_id)
+               VALUES(?,?,?,?,?) ON CONFLICT(robot_id,url) DO NOTHING""",
+            (thread, community, json.dumps(record, ensure_ascii=False), stamp, REPORTS_ID))
+    return {"ok": True, "created": bool(inserted.rowcount), "post_id": post_id, "platform": platform}
+
+
 def _prepare_posts(payload, body):
     evidence = body.get("evidence")
     _object(evidence, {"tool", "session", "observed_urls"}, "browser evidence")
@@ -511,7 +567,16 @@ def dispatcher(store, body):
     return {"ok": True, "dispatcher": config["dispatcher"]}
 
 
+def _recent_posts(store, robot_id):
+    rows = store.db.execute(
+        "SELECT record_json FROM collection_robot_posts WHERE robot_id=? ORDER BY captured_at DESC,url LIMIT 200",
+        (robot_id,))
+    return [collection_translations.public_post(json.loads(row[0])) for row in rows]
+
+
 def state(store, *, global_stop=False, robot_id="default", include_posts=True):
+    if robot_id == REPORTS_ID:
+        return {"posts": _recent_posts(store, robot_id)}
     config = _get(store, robot_id)
     history = tasks(store, robot_id)
     latest = history[0] if history else None
@@ -525,7 +590,7 @@ def state(store, *, global_stop=False, robot_id="default", include_posts=True):
         status = "blocked"
     if global_stop:
         status = "global_stopped"
-    posts = [collection_translations.public_post(json.loads(row[0])) for row in store.db.execute("SELECT record_json FROM collection_robot_posts WHERE robot_id=? ORDER BY captured_at DESC,url LIMIT 200", (robot_id,))] if include_posts else []
+    posts = _recent_posts(store, robot_id) if include_posts else []
     counts = {"posts": store.db.execute("SELECT COUNT(*) FROM collection_robot_posts WHERE robot_id=?", (robot_id,)).fetchone()[0],
               "drafts": store.db.execute("SELECT COUNT(*) FROM collection_robot_posts WHERE robot_id=? AND json_extract(record_json,'$.draft.status')='ready'", (robot_id,)).fetchone()[0]}
     executor = executor_state(store)
@@ -631,4 +696,5 @@ def list_robots(store, *, global_stop=False):
         config = item.pop("config")
         item.pop("posts"); item.pop("tasks")
         result.append({**item, "id": identifier, "name": config["name"], "platform": config["platform"], "community": config["community"], "enabled": config["enabled"], "interval_seconds": config["interval_seconds"]})
-    return {"robots": result, "executor": executor_state(store)}
+    reports = store.db.execute("SELECT COUNT(*) FROM collection_robot_posts WHERE robot_id=?", (REPORTS_ID,)).fetchone()[0]
+    return {"robots": result, "executor": executor_state(store), "report_count": reports}

@@ -10,6 +10,7 @@ runtime/
 data/
 .env*
 .console-access-key
+.post-report-token*
 .collection-*
 *.sqlite*
 *.db

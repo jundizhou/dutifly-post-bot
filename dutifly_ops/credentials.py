@@ -68,6 +68,21 @@ def controller_access_key(config_path):
         return value
 
 
+def post_report_token(config_path):
+    """Opt-in capability, re-read so removal or rotation takes effect immediately."""
+    path = Path(config_path).resolve().parent / ".post-report-token"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+                return None
+            token = stream.read(130).removesuffix(b"\n")
+    except OSError:
+        return None
+    return token if re.fullmatch(rb"[A-Za-z0-9_-]{32,128}", token) else None
+
+
 class CredentialVault:
     def __init__(self, config_path, references):
         # .env.* is ignored by the repository, independently of database location.

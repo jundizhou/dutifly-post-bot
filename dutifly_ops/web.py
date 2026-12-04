@@ -16,7 +16,7 @@ import time
 from urllib.parse import unquote, urlencode, urlsplit
 
 from .management import APIError, Management
-from .credentials import controller_access_key
+from .credentials import controller_access_key, post_report_token
 from .policy import ConfigError
 from .reddit_oauth import AUTHORIZE, CALLBACK, FLOW_COOKIE, FLOW_SECONDS, OAuthError
 
@@ -349,9 +349,30 @@ class Handler(BaseHTTPRequestHandler):
         status = 202 if method == "POST" and path == "/api/control" and result.get("job_id") else 201 if method == "POST" and path == "/api/channels" else 200
         self._send(status, management.vault.redact(result))
 
+    def _report_post(self, method):
+        # Machine clients have no browser session. Keep Host and cross-site checks.
+        self._security(False)
+        if method != "POST":
+            raise APIError("method_not_allowed", "post reports require POST", 405)
+        management = self.server.management
+        token = post_report_token(management.config_path)
+        if management.demo or not token or hmac.compare_digest(token, self.server.access_key.encode("ascii")):
+            raise APIError("reporting_disabled", "post reporting is disabled", 403)
+        headers = self.headers.get_all("Authorization", [])
+        parts = headers[0].split() if len(headers) == 1 else []
+        if len(parts) != 2 or parts[0].lower() != "bearer" or not hmac.compare_digest(parts[1].encode(), token):
+            raise APIError("authentication_failed", "a valid post reporting Bearer token is required", 401)
+        body = self._body()
+        if any(isinstance(v, str) and token.decode("ascii") in v for v in body.values()):
+            raise APIError("validation_error", "credentials are not permitted in a post")
+        result = management.robot("report", body)
+        self._send(201 if result["created"] else 200, result)
+
     def _handle(self, method):
         try:
             path = self._path()
+            if self.path == "/api/posts/report":
+                return self._report_post(method)
             self._security(method not in {"GET", "HEAD"}, oauth_callback=path == CALLBACK and method == "GET")
             if path == CALLBACK:
                 if method != "GET":

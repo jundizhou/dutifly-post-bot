@@ -37,6 +37,37 @@ cp -n examples/config.toml examples/claims.json examples/collection-executor.jso
 
 在「机器人列表 → 钉钉新帖通知」填入群机器人的 Webhook。若启用加签，填写加签密钥。若使用关键词校验，将「新帖」加入群机器人的关键词。选择通知范围后保存并启用。
 
+## 外部上报帖子
+
+采集程序可以向 `POST /api/posts/report` 提交单个帖子。仅需运行控制台。首条入库后，在「机器人列表 → 外部上报」查看最近 200 条。上报内容由调用方提供，按原帖去重，与机器人采集记录分别保存。上报只保存内容，符合现有钉钉规则的新帖进入通知队列。同一帖子跨机器人和上报渠道最多入队一次。
+
+### 配置
+
+接口默认关闭。在运行控制台的机器上，用服务所属账号执行以下命令，生成仅用于上报的随机令牌。若配置文件在其他目录，将路径改为该目录下的 `.post-report-token`。
+
+```sh
+(umask 077 && set -C && python3 -c 'import secrets; print(secrets.token_urlsafe(36))' > runtime/.post-report-token)
+```
+
+文件权限须为 `0600`。将令牌通过私密渠道交给调用方。替换文件可轮换令牌，移走文件可关闭接口，均于下次请求生效。控制台紧急停止和演示模式下拒绝上报。
+
+### 调用
+
+以下示例从私有文件读取令牌。将示例标题和链接替换为真实帖子后运行。跨机器调用使用 SSH 转发或 HTTPS 网关，网关保留 `Authorization` 请求头并将 `Host` 改为控制台的回环地址和端口。
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat runtime/.post-report-token)" |
+  curl -sS -i -H @- -H 'Content-Type: application/json' \
+    --data '{"url":"https://www.reddit.com/r/sre/comments/abc123/example/","title":"帖子标题"}' \
+    http://127.0.0.1:8765/api/posts/report
+```
+
+请求体为 UTF-8 JSON，最大 256 KiB。必填 `url`（最多 3000 字符）和 `title`（最多 1000 字符）。可选 `text`（最多 40000 字符）、`author`（最多 100 字符）、`platform`（须与链接推断出的 `reddit`、`x` 或 `linkedin` 一致）。用 HTTPS 原帖永久链接，如 Reddit 的 `/r/社区/comments/帖子ID/`、X 的 `/账号/status/数字ID` 或 LinkedIn 的 `/feed/update/urn:li:activity:数字ID/`。支持 LinkedIn 的 `/posts/…activity-数字ID-…` 链接。请展开短链并去除评论定位参数。
+
+首次上报返回 HTTP 201，示例响应为 `{"ok":true,"created":true,"post_id":"…","platform":"reddit"}`。重复上报返回 HTTP 200 和 `created:false`，保留首份上报内容。此状态表示入库结果。钉钉投递状态见「钉钉新帖通知」。
+
+错误响应包含 `error.code` 和 `error.message`。HTTP 400 表示字段或链接无效，401 表示令牌校验失败，403 表示接口关闭或来源受限，413 表示请求过大，415 表示请求格式错误。
+
 ## 代码和数据
 
 - `dutifly_ops/collection_robot.py` 管理机器人配置、定时任务、去重和入库。

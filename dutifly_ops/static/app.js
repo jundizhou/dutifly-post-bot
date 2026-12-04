@@ -269,6 +269,7 @@ function robotListView(){
     item.last_error?callout('最近一次采集受阻',robotError(item.last_error),'warning'):null,
     h('div',{class:'button-row'},actionButton('配置与帖子',()=>openRobot(item.id),'secondary','settings'),actionButton('采集一次',()=>robotControl('run_once',item.id),'primary','play',{disabled:!item.community||['running','waiting_desktop'].includes(item.status)||ui.state.settings?.global_stop}),actionButton(item.enabled?'暂停':'启动定时',()=>robotControl(item.enabled?'stop':'start',item.id),'ghost',item.enabled?'pause':'play',{disabled:!item.community||ui.state.settings?.global_stop}))));
   return [pageHeader('COMMUNITY LISTENING','机器人列表','为不同社区和研究目标创建独立机器人。',
+    ui.state.robot_report_count ? actionButton(`外部上报（${count(ui.state.robot_report_count)}）`,()=>openRobot('reports')) : null,
     ui.state.meta?.mode === 'live' ? actionButton('钉钉新帖通知',editDingTalk) : null,
     actionButton('新建机器人',()=>openRobot('new'),'primary','plus')),
     callout(executor.blocked_error?'远端执行器在线 · 模型认证受阻':executor.online?'远端执行器在线':'远端执行器离线',executor.blocked_error?robotError(executor.blocked_error):executor.online?`执行主机：${executor.host||'远程 Mac'}。${executor.status==='running'?'正在采集，后续任务按顺序执行。':'等待任务，点击采集后自动执行。'}`:robotError(executor.last_error||'执行器还未连接，已有任务和帖子会保留。'),executor.online&&!executor.blocked_error?'info':'warning'),
@@ -277,11 +278,30 @@ function robotListView(){
       actionButton('查看 Slack 讨论',()=>navigate('slack'),'secondary','chat')) : null,
     h('div',{class:'robot-list-grid'},cards.length?cards:empty('还没有机器人','创建第一个机器人，配置社区、采集需求和回复知识库。'))];
 }
+function reportedPostsView(posts) {
+  const cards = posts.map(post => {
+    const source = post.platform === 'reddit' ? 'Reddit · '+post.community : post.platform === 'x' ? 'X' : 'LinkedIn';
+    const detail = () => {
+      const overlay = openOverlay('外部上报', source, {wide:true});
+      overlay.body.append(h('h3',{},post.title), h('div',{class:'reply-preview'},post.text || '未提供正文'));
+      overlay.footer.append(button('关闭',overlay.close), safeLink(post.url,'打开原帖'));
+    };
+    return h('article',{class:'robot-post-card'},
+      h('div',{class:'robot-post-meta'},h('span',{class:'tiny-label'},source),post.author,h('time',{},date(post.captured_at))),
+      h('button',{type:'button',class:'robot-post-title',onClick:detail},h('h3',{},post.title),icon('chevron')),
+      post.text ? h('p',{class:'robot-post-excerpt'},post.text) : null,
+      safeLink(post.url,'打开原帖'));
+  });
+  return [button('返回机器人列表',()=>openRobot(null),'ghost','chevron'),
+    pageHeader('COMMUNITY LISTENING','外部上报','显示最近 200 条外部提交的帖子，内容由上报方提供。'),
+    h('section',{class:'card robot-results-card'},h('div',{class:'robot-posts'},cards))];
+}
 function robotView() {
   if(!ui.robotId)return robotListView();
   const data=ui.selectedRobot;
   if(!data)return [pageHeader('COMMUNITY LISTENING','采集机器人','设置关注的社区，让帖子与回复草稿集中在这里。'),callout('采集服务正在准备','当前服务尚未载入采集机器人接口，请更新服务后刷新页面。','warning')];
   const config=data.config||{}, posts=list(data.posts), tasks=list(data.tasks), stopped=Boolean(ui.state.settings?.global_stop);
+  if (ui.robotId==='reports') return reportedPostsView(posts);
   const draft=ui.robotDraft||={name:config.name||'',platform:config.platform||'reddit',community:config.community||'',collection_requirements:config.collection_requirements||'',reply_knowledge:config.reply_knowledge||'',interval_seconds:num(config.interval_seconds)||1800};
   const robotName=inputField('机器人名称',draft.name,{required:true,name:'robot-name',maxlength:120,placeholder:'例如 MSP 运维痛点采集'});
   const platform=inputSelect('采集平台',[['reddit','Reddit'],['x','X'],['linkedin','领英 LinkedIn']],draft.platform);

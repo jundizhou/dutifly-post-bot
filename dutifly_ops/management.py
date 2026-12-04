@@ -574,6 +574,10 @@ class Management:
             store = Store(config["database"])
             try:
                 stopped = config.get("global_stop", False)
+                if operation == "report":
+                    if self.demo or stopped:
+                        raise APIError("reporting_disabled", "post reporting is disabled", 403)
+                    return robot.report_post(store, body)
                 if operation == "list":
                     return robot.list_robots(store, global_stop=stopped)
                 if operation in {"dingtalk", "save_dingtalk"}:
@@ -751,6 +755,7 @@ class Management:
         robot_list = self.robot("list")
         result["robots"] = robot_list["robots"]
         result["robot_executor"] = robot_list["executor"]
+        result["robot_report_count"] = robot_list["report_count"]
         return self.vault.redact(result)
 
     def conversation(self, identifier):
