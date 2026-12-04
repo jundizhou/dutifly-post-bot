@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dutifly-ops"
+version = "0.1.0"
+description = "Policy-bound autonomous technical discussion controller"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+browser = ["browser-use==0.13.14", "httpx[socks]>=0.28,<0.29"]
+
+[project.scripts]
+dutifly-ops = "dutifly_ops.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["dutifly_ops*"]
+
+[tool.setuptools.package-data]
+dutifly_ops = ["static/*.html", "static/*.css", "static/*.js"]

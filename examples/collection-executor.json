@@ -1,0 +1,9 @@
+{
+  "codex_path": "/usr/local/bin/codex",
+  "workspace_root": "runtime/collection-runs",
+  "transport": "app_server",
+  "browser_backend": "native_chrome",
+  "approved_browser_origins": [],
+  "timeout_seconds": 900,
+  "poll_seconds": 2
+}
